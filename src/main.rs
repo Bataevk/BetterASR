@@ -183,6 +183,7 @@ fn main() {
             }
         }
         (Some("--snapshot"), Some(path)) => gui::snapshot(path),
+        (Some("--unregister"), _) => gui::unregister_login_item(),
         (Some("--stream"), Some(path)) => {
             let report = read_pcm(path, audio::SR)
                 .and_then(|pcm| engine::load_models().map(|m| engine::stream_report(&m, &pcm)));

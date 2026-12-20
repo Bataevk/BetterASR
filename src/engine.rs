@@ -14,11 +14,23 @@ static SILENCE: [f32; PAD] = [0.0; PAD];
 /// How often a live dictation feeds new audio to the recognizer.
 const PUMP_EVERY: Duration = Duration::from_millis(60);
 
+/// Where the model files are: `TINYDICTATE_MODELS`, else inside the app bundle (`Contents/Resources/models`), else
+/// next to a development build (`target/models`, made by scripts/build-app.sh).
 fn models_dir() -> PathBuf {
-    std::env::var("TINYDICTATE_MODELS").map_or_else(
-        |_| home().join(".local/share/tinyasr-dictate/models"),
-        PathBuf::from,
-    )
+    if let Some(dir) = std::env::var_os("TINYDICTATE_MODELS") {
+        return dir.into();
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let up2 = exe
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map_or_else(PathBuf::new, std::path::Path::to_path_buf);
+    let bundled = up2.join("Resources/models");
+    if bundled.is_dir() {
+        bundled
+    } else {
+        up2.join("models")
+    }
 }
 
 /// Recognition languages: `TINYDICTATE_LANGS` (comma-separated), Russian by default.

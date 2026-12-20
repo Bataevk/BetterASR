@@ -6,10 +6,11 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolOb
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
-    NSButton, NSColor, NSFont, NSImage, NSStatusBar, NSStatusItem, NSTextField, NSView, NSWindow,
-    NSWindowStyleMask,
+    NSButton, NSColor, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSImage, NSStatusBar,
+    NSStatusItem, NSTextField, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use std::cell::{Cell, OnceCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -163,7 +164,16 @@ define_class!(
 
         #[unsafe(method(openWords:))]
         fn open_words(&self, _sender: Option<&AnyObject>) {
-            spawn("open", &["-t".as_ref(), home().join(".config/tinydictate/words.txt").as_os_str()]);
+            let path = home().join(".config/tinydictate/words.txt");
+            if !path.exists() {
+                let made = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
+                    std::fs::write(&path, "# Имена и термины, по одному в строке: распознавание будет их предпочитать.\n")
+                });
+                if let Err(e) = made {
+                    log(format!("words.error {e}"));
+                }
+            }
+            spawn("open", &["-t".as_ref(), path.as_os_str()]);
         }
 
         #[unsafe(method(openLog:))]
@@ -174,13 +184,22 @@ define_class!(
         #[unsafe(method(restart:))]
         fn restart(&self, _sender: Option<&AnyObject>) {
             log("app.restart");
-            std::process::exit(75); // launchd starts us again (KeepAlive on unsuccessful exit)
+            // start again once this process is gone (else the new one hands over to it and quits)
+            let again = format!("sleep 1; open {}", shell_quote(&relaunch_target()));
+            spawn("/bin/sh", &["-c".as_ref(), again.as_ref()]);
+            std::process::exit(0);
         }
 
         #[unsafe(method(quit:))]
         fn quit(&self, _sender: Option<&AnyObject>) {
             log("app.quit");
-            std::process::exit(0); // launchd leaves us stopped until the next login
+            std::process::exit(0);
+        }
+
+        #[unsafe(method(toggleLoginItem:))]
+        fn toggle_login_item(&self, sender: &NSButton) {
+            set_login_item(sender.state() == NSControlStateValueOn);
+            sender.setState(if login_item_on() { NSControlStateValueOn } else { NSControlStateValueOff });
         }
     }
 );
@@ -285,6 +304,27 @@ fn permission_rows(
     rows
 }
 
+/// "Start at login" checkbox; disabled outside an app bundle.
+fn login_checkbox(target: &AnyObject, mtm: MainThreadMarker) -> Retained<NSButton> {
+    // SAFETY: `target` lives until the app quits and implements toggleLoginItem:.
+    let login = unsafe {
+        NSButton::checkboxWithTitle_target_action(
+            &NSString::from_str("Запускать при входе в систему"),
+            Some(target),
+            Some(sel!(toggleLoginItem:)),
+            mtm,
+        )
+    };
+    login.setFrame(rect(24.0, 108.0, 320.0, 22.0));
+    login.setState(if login_item_on() {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    });
+    login.setEnabled(in_bundle());
+    login
+}
+
 impl Controller {
     fn new(tx: mpsc::Sender<Msg>, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
@@ -302,7 +342,7 @@ impl Controller {
 
         let item = status_item(me, mtm);
 
-        let (width, height) = (580.0, 420.0);
+        let (width, height) = (580.0, 440.0);
         // SAFETY: a fresh titled window, kept alive by `Ui` and never released by AppKit (below).
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -340,6 +380,8 @@ impl Controller {
         view.addSubview(&howto);
 
         let rows = permission_rows(&view, me, width, height - 172.0, mtm);
+
+        view.addSubview(&login_checkbox(me, mtm));
 
         let summary = label("", rect(24.0, 62.0, width - 48.0, 36.0), mtm);
         view.addSubview(&summary);
@@ -496,6 +538,70 @@ impl Controller {
     }
 }
 
+/// Whether this process runs from an app bundle (login items need one).
+fn in_bundle() -> bool {
+    std::env::current_exe().is_ok_and(|e| e.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+/// The app bundle when running from one, else the executable: what to start again on restart.
+fn relaunch_target() -> String {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let s = exe.to_string_lossy();
+    s.find(".app/Contents/MacOS/")
+        .map_or_else(|| s.to_string(), |i| s[..i + 4].to_string())
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn login_service() -> Retained<SMAppService> {
+    // SAFETY: a class method without arguments; it returns the service for this app's bundle.
+    unsafe { SMAppService::mainAppService() }
+}
+
+/// Whether the app starts at login (also when the user still has to approve it in System Settings).
+fn login_item_on() -> bool {
+    // SAFETY: a query without arguments.
+    let status = unsafe { login_service().status() };
+    status == SMAppServiceStatus::Enabled || status == SMAppServiceStatus::RequiresApproval
+}
+
+fn set_login_item(on: bool) {
+    let service = login_service();
+    // SAFETY: (un)registers this app's own bundle as a login item; errors come back as NSError.
+    let result = unsafe {
+        if on {
+            service.registerAndReturnError()
+        } else {
+            service.unregisterAndReturnError()
+        }
+    };
+    match result {
+        Ok(()) => log(format!("login_item.set on={on}")),
+        Err(e) => log(format!(
+            "login_item.error on={on} error={}",
+            e.localizedDescription()
+        )),
+    }
+}
+
+/// On the first start from a bundle, turn on start at login (the checkbox in the window turns it off).
+fn first_run_login_item() {
+    let marker = home().join("Library/Application Support/TinyDictate/login-item-default");
+    if in_bundle() && !marker.exists() {
+        set_login_item(true);
+        if let Err(e) = std::fs::write(&marker, "") {
+            log(format!("login_item.error cannot write the marker: {e}"));
+        }
+    }
+}
+
+/// `--unregister`: stop starting at login (used by the uninstaller).
+pub(crate) fn unregister_login_item() {
+    set_login_item(false);
+}
+
 extern "C" fn on_usr1(_: libc::c_int) {
     SHOW_REQUESTED.store(true, Ordering::Relaxed); // an atomic store is async-signal-safe
 }
@@ -540,6 +646,7 @@ pub(crate) fn run(tx: mpsc::Sender<Msg>) {
     if !claim_instance() {
         return;
     }
+    first_run_login_item();
     let mtm = MainThreadMarker::new().expect("main() runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
