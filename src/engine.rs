@@ -1,7 +1,8 @@
 //! Recognition: the models, a whole-recording pass, and live dictation (preview while talking, exact text at the end).
 
 use crate::audio::{Recorder, Resampler, SR};
-use crate::{Msg, PREVIEW, State, home, log, set_state};
+use crate::typing::Typed;
+use crate::{Msg, State, home, log, set_state};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -110,14 +111,18 @@ pub(crate) fn transcribe(m: &Models, pcm: &[f32]) -> String {
     out.trim().to_string()
 }
 
-/// A dictation in progress: records, shows the streaming text, keeps the audio for the final pass.
+/// A dictation in progress: records, types the streaming text into the focused field and keeps it in step,
+/// and keeps the audio for the exact pass at the end.
 struct Live<'m> {
     rec: Recorder,
     resampler: Resampler,
     session: Session<'m>,
     /// All audio so far at 16 kHz.
     pcm: Vec<f32>,
+    /// Final words of the streaming recognizer.
     committed: String,
+    /// What is in the field now.
+    typed: Typed,
 }
 
 impl<'m> Live<'m> {
@@ -139,62 +144,92 @@ impl<'m> Live<'m> {
         let _ = session.push(&SILENCE);
         let resampler = Resampler::new(rec.rate);
         let pcm = Vec::with_capacity(SR as usize * 60);
-        publish(String::new(), String::new());
         Ok(Live {
             rec,
             resampler,
             session,
             pcm,
             committed: String::new(),
+            typed: Typed::default(),
         })
     }
 
-    /// Feeds the audio recorded since the last call to the streaming recognizer and updates the preview.
+    /// Feeds the audio recorded since the last call to the streaming recognizer and updates the field.
     fn pump(&mut self) {
         let raw = self.rec.take();
         let from = self.pcm.len();
         self.resampler.push(&raw, &mut self.pcm);
         let events = self.session.push(&self.pcm[from..]);
-        let mut partial = None;
-        for e in events {
-            match e {
-                Event::Commit(w) => {
-                    join_words(&mut self.committed, &w);
-                    partial = Some(String::new()); // its words are committed now
-                }
-                Event::Replace(w) => {
-                    self.committed.clear();
-                    join_words(&mut self.committed, &w);
-                }
-                Event::Partial { open, tail } => {
-                    let mut p = String::new();
-                    join_words(&mut p, &open);
-                    join_words(&mut p, &tail);
-                    partial = Some(p);
-                }
-                Event::Language(_) | Event::Eou { .. } => {}
-            }
-        }
-        if let Some(p) = partial {
-            publish(self.committed.clone(), p);
+        if let Some(text) = apply(&mut self.committed, events) {
+            self.typed.show(&text);
         }
     }
 
-    /// Stops recording; returns all its audio at 16 kHz.
-    fn stop(mut self) -> Vec<f32> {
+    /// Stops recording; returns all its audio at 16 kHz and what is typed in the field.
+    fn stop(mut self) -> (Vec<f32>, Typed) {
         let raw = self.rec.take();
         self.resampler.push(&raw, &mut self.pcm);
         self.resampler.finish(&mut self.pcm);
-        self.pcm
+        (self.pcm, self.typed)
     }
 }
 
-/// Replaces the live text shown in the panel.
-pub(crate) fn publish(committed: String, partial: String) {
-    let mut p = PREVIEW.lock().unwrap();
-    p.committed = committed;
-    p.partial = partial;
-    p.version += 1;
+/// Folds streaming events into `committed`; returns the text to show (committed plus the words not final yet)
+/// when it changed.
+fn apply(committed: &mut String, events: Vec<Event>) -> Option<String> {
+    let mut partial = None;
+    for e in events {
+        match e {
+            Event::Commit(w) => {
+                join_words(committed, &w);
+                partial = Some(String::new()); // its words are committed now
+            }
+            Event::Replace(w) => {
+                committed.clear();
+                join_words(committed, &w);
+            }
+            Event::Partial { open, tail } => {
+                let mut p = String::new();
+                join_words(&mut p, &open);
+                join_words(&mut p, &tail);
+                partial = Some(p);
+            }
+            Event::Language(_) | Event::Eou { .. } => {}
+        }
+    }
+    let p = partial?;
+    Some(match (committed.trim(), p.trim()) {
+        (c, "") => c.to_string(),
+        ("", p) => p.to_string(),
+        (c, p) => format!("{c} {p}"),
+    })
+}
+
+/// Runs a recording through the streaming recognizer in microphone-sized chunks, as a dictation would, and
+/// reports how much the typed text would be edited (`--stream`).
+pub(crate) fn stream_report(m: &Models, pcm: &[f32]) -> String {
+    let langs = langs();
+    let langs: Vec<&str> = langs.iter().map(String::as_str).collect();
+    let mut session = Session::new(m, &langs, Options::default());
+    let _ = session.push(&SILENCE);
+    let (mut committed, mut shown) = (String::new(), String::new());
+    let (mut updates, mut erased, mut typed) = (0, 0, 0);
+    let chunk = SR as usize * 60 / 1000;
+    for c in pcm.chunks(chunk) {
+        if let Some(text) = apply(&mut committed, session.push(c)) {
+            let (e, i) = crate::typing::edit(&shown, &text);
+            updates += 1;
+            erased += e;
+            typed += i.chars().count();
+            shown = text;
+        }
+    }
+    let exact = transcribe(m, pcm);
+    let (e, i) = crate::typing::edit(&shown, &exact);
+    format!(
+        "updates={updates} erased={erased} typed={typed} final_fix_erase={e} final_fix_type={}\nstreamed: {shown}\nexact:    {exact}",
+        i.chars().count()
+    )
 }
 
 fn sound(name: &str) {
@@ -248,7 +283,9 @@ pub(crate) fn worker(rx: &mpsc::Receiver<Msg>) {
                 }
             },
             Some(Msg::Cancel) => {
-                if live.take().is_some() {
+                if let Some(l) = live.take() {
+                    let (_, mut typed) = l.stop();
+                    typed.show(""); // erase what this dictation typed
                     set_state(State::Idle);
                     sound("Bottle");
                 }
@@ -257,7 +294,7 @@ pub(crate) fn worker(rx: &mpsc::Receiver<Msg>) {
                 let Some(l) = live.take() else { continue };
                 set_state(State::Recognizing);
                 sound("Pop");
-                let pcm = l.stop();
+                let (pcm, mut typed) = l.stop();
                 let t = Instant::now();
                 let text = transcribe(&models, &pcm);
                 // the text itself is not logged: it is the user's speech
@@ -267,9 +304,7 @@ pub(crate) fn worker(rx: &mpsc::Receiver<Msg>) {
                     t.elapsed().as_millis(),
                     text.chars().count()
                 ));
-                if !text.is_empty() {
-                    crate::typing::type_text(&text);
-                }
+                typed.show(&text); // fix whatever differs from the streamed text
                 set_state(State::Idle);
             }
             Some(Msg::AskMic) if live.is_none() => match Recorder::start() {

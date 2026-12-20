@@ -78,10 +78,13 @@ fn on_key(tx: &mpsc::Sender<Msg>, etype: CGEventType, event: &CGEvent) -> Callba
             }
             CallbackResult::Drop
         }
-        CGEventType::KeyDown if code == KEY_ESC && *mode != Mode::Idle => {
-            *mode = Mode::Idle;
-            send(Msg::Cancel);
-            CallbackResult::Keep
+        CGEventType::KeyDown | CGEventType::KeyUp if code == KEY_ESC && *mode != Mode::Idle => {
+            // Esc ends the dictation and erases it; the app must not get it (it could close a window)
+            if matches!(etype, CGEventType::KeyDown) {
+                *mode = Mode::Idle;
+                send(Msg::Cancel);
+            }
+            CallbackResult::Drop
         }
         _ => CallbackResult::Keep,
     }

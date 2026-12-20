@@ -1,7 +1,8 @@
 //! TinyDictate: system-wide dictation for macOS on Telegram's TinyASR, fully on this Mac.
 //!
-//! Hold the Dictation key (the microphone on F5) and talk: the text shows live at the bottom of the screen and is
-//! typed at the cursor on release. A quick tap records hands-free until the next tap; Esc cancels.
+//! Hold the Dictation key (the microphone on F5) and talk: the text is typed into the focused field as it is
+//! recognized and corrected in place; on release the exact pass fixes what differs. A quick tap records hands-free
+//! until the next tap; Esc erases the dictation.
 //!
 //! `tinydictate --file <audio> [rate]`: print the text of an audio file (decoded with ffmpeg; with `rate`, decoded
 //! at that rate and resampled here, to check the microphone path).
@@ -13,7 +14,6 @@ mod audio;
 mod engine;
 mod gui;
 mod hotkey;
-mod overlay;
 mod typing;
 
 use std::io::{IsTerminal, Write};
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Instant;
 
-/// What the recognition thread is doing (for the menu bar icon and the live-text panel).
+/// What the recognition thread is doing (for the menu bar icon).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub(crate) enum State {
@@ -46,22 +46,6 @@ pub(crate) fn state() -> State {
 pub(crate) fn set_state(s: State) {
     STATE.store(s as u8, Ordering::Relaxed);
 }
-
-/// The live text of the dictation in progress.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Preview {
-    /// Final words.
-    pub(crate) committed: String,
-    /// Words that may still change.
-    pub(crate) partial: String,
-    /// Bumped on every change, so the panel redraws only when needed.
-    pub(crate) version: u64,
-}
-pub(crate) static PREVIEW: Mutex<Preview> = Mutex::new(Preview {
-    committed: String::new(),
-    partial: String::new(),
-    version: 0,
-});
 
 /// Requests from the main thread (keyboard, window) to the recognition thread.
 #[derive(Debug)]
@@ -199,6 +183,17 @@ fn main() {
             }
         }
         (Some("--snapshot"), Some(path)) => gui::snapshot(path),
+        (Some("--stream"), Some(path)) => {
+            let report = read_pcm(path, audio::SR)
+                .and_then(|pcm| engine::load_models().map(|m| engine::stream_report(&m, &pcm)));
+            match report {
+                Ok(r) => println!("{r}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         (None, _) => run_app(),
         _ => {
             eprintln!(

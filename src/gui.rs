@@ -1,6 +1,5 @@
-//! Menu bar icon, the permissions window and the live-text panel (native AppKit), on the main thread.
+//! Menu bar icon and the permissions window (native AppKit), on the main thread.
 
-use crate::overlay::Overlay;
 use crate::{Msg, State, home, hotkey, log, log_path, state};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -30,10 +29,8 @@ unsafe extern "C" {}
 
 /// Opens a page of Privacy & Security in System Settings.
 const PANE: &str = "x-apple.systempreferences:com.apple.preference.security?";
-/// UI refresh period: the live text needs ~10 updates a second.
-const TICK_S: f64 = 0.1;
-/// Permissions are checked on every n-th tick.
-const PERM_EVERY: u32 = 4;
+/// How often the icon and the permissions are refreshed.
+const TICK_S: f64 = 0.4;
 /// `NSVariableStatusItemLength`: the icon's own width.
 const VARIABLE_LENGTH: f64 = -1.0;
 /// `AVAuthorizationStatus` values.
@@ -94,14 +91,12 @@ struct Ui {
     rows: Vec<Row>,
     summary: Retained<NSTextField>,
     restart: Retained<NSButton>,
-    overlay: Overlay,
     icon: Cell<&'static str>,
 }
 
 struct Ivars {
     tx: mpsc::Sender<Msg>,
     ui: OnceCell<Ui>,
-    ticks: Cell<u32>,
     last_perms: Cell<Option<[Perm; 3]>>,
     /// When Input Monitoring was first seen granted while the tap still failed (then offer a restart).
     listen_since: Cell<Option<Instant>>,
@@ -137,14 +132,7 @@ define_class!(
                 log("window.open reason=second-launch");
                 self.show();
             }
-            if let Some(ui) = self.ivars().ui.get() {
-                ui.overlay.update(self.mtm());
-            }
-            let n = self.ivars().ticks.get().wrapping_add(1);
-            self.ivars().ticks.set(n);
-            if n.is_multiple_of(PERM_EVERY) {
-                self.refresh();
-            }
+            self.refresh();
         }
 
         #[unsafe(method(fixPermission:))]
@@ -302,7 +290,6 @@ impl Controller {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             tx,
             ui: OnceCell::new(),
-            ticks: Cell::new(0),
             last_perms: Cell::new(None),
             listen_since: Cell::new(None),
         });
@@ -403,7 +390,6 @@ impl Controller {
             rows,
             summary,
             restart,
-            overlay: Overlay::new(mtm),
             icon: Cell::new(""),
         };
         if self.ivars().ui.set(ui).is_err() {
@@ -579,8 +565,7 @@ pub(crate) fn run(tx: mpsc::Sender<Msg>) {
     app.run();
 }
 
-/// Draws the permissions window into `path` and the live-text panel, with sample text, next to it (`-overlay.png`):
-/// for checking the layout without showing either.
+/// Draws the permissions window into a PNG (for checking the layout without showing it).
 pub(crate) fn snapshot(path: &str) {
     SNAPSHOT.store(true, Ordering::Relaxed);
     let mtm = MainThreadMarker::new().expect("main() runs on the main thread");
@@ -592,15 +577,6 @@ pub(crate) fn snapshot(path: &str) {
     if let Some(view) = ui.window.contentView() {
         save_png(&view, path);
     }
-    crate::engine::publish(
-        "Так, это сообщение записывается с помощью программы BetterASR.".into(),
-        "Сейчас я его тестирую".into(),
-    );
-    crate::set_state(State::Recording);
-    ui.overlay.update(mtm);
-    save_png(&ui.overlay.content(), &path.replace(".png", "-overlay.png"));
-    crate::set_state(State::Idle);
-    ui.overlay.update(mtm);
 }
 
 fn save_png(view: &NSView, path: &str) {
