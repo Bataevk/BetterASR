@@ -1,0 +1,2 @@
+# Product and framework names in docs are not code.
+doc-valid-idents = ["TinyDictate", "TinyASR", "AppKit", "CoreGraphics", "macOS", ".."]

@@ -8,6 +8,8 @@ LABEL=local.tinydictate
 AGENT=~/Library/LaunchAgents/$LABEL.plist
 
 launchctl bootout gui/$UID/$LABEL 2>/dev/null || true
+# a copy started from Finder or Spotlight runs outside launchd; the new one would hand over to it and quit
+pkill -f "$APP/Contents/MacOS/tinydictate" 2>/dev/null || true
 if [[ ${1:-} == --uninstall ]]; then
   rm -rf "$APP" "$AGENT"
   hidutil property --set '{"UserKeyMapping":[]}' >/dev/null   # give the Dictation key back to macOS

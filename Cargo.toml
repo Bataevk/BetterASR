@@ -3,6 +3,7 @@ name = "tinydictate"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+description = "Local macOS dictation on Telegram's TinyASR"
 
 [dependencies]
 core-foundation = "0.10.1"
@@ -19,3 +20,33 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# Lint set from Microsoft's Pragmatic Rust Guidelines (M-STATIC-VERIFICATION).
+[lints.rust]
+ambiguous_negative_literals = "warn"
+redundant_imports = "warn"
+redundant_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+
+[lints.clippy]
+cargo = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+correctness = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+allow_attributes_without_reason = "warn"
+as_pointer_underscore = "warn"
+clone_on_ref_ptr = "warn"
+if_then_some_else_none = "warn"
+map_err_ignore = "warn"
+redundant_type_annotations = "warn"
+semicolon_outside_block = "warn"
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
+unused_result_ok = "warn"
+# A local app, not published to crates.io, and duplicate versions come from dependencies we do not control.
+cargo_common_metadata = "allow"
+multiple_crate_versions = "allow"
