@@ -26,6 +26,11 @@
 сертификат Developer ID Application, hardened runtime с разрешением на микрофон и `notarytool`.
 `scripts/build-app.sh` уже предпочитает Developer ID, если такой сертификат есть.
 
+## Homebrew
+
+Свой tap (`brew install bataevk/tap/tinydictate`), формула собирает из исходников на самом Mac: такое приложение
+macOS не блокирует, и обновления идут через `brew upgrade`.
+
 ## Karabiner-Elements
 
 Если Karabiner работает, предлагать добавить правило F5 → F18 из окна программы, а не вручную.
