@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds target/TinyDictate.app: the program, the Russian/English/Ukrainian model inside, the icon, the signature.
+# Builds target/bundle.noindex/TinyDictate.app: the program, the Russian/English/Ukrainian model inside, the icon, the signature.
 # Signing: TINYDICTATE_SIGN=<identity>, else the first "Developer ID Application" or "Apple Development" identity,
 # else ad hoc ("-"; then macOS asks for the permissions again after every rebuild).
 set -euo pipefail
@@ -24,7 +24,8 @@ done
 RUSTFLAGS="-C target-cpu=apple-m1" cargo build --release -q
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-APP=target/TinyDictate.app
+# ".noindex": Spotlight skips the folder, so the build does not show up as a second installed TinyDictate
+APP=target/bundle.noindex/TinyDictate.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/models"
 cp target/release/tinydictate "$APP/Contents/MacOS/tinydictate"
@@ -56,4 +57,6 @@ IDENTITIES=$(security find-identity -v -p codesigning || true)   # read whole: a
 IDENTITY=${TINYDICTATE_SIGN:-$(awk '/Developer ID Application/ {print $2; exit}' <<< "$IDENTITIES")}
 IDENTITY=${IDENTITY:-$(awk '/Apple Development/ {print $2; exit}' <<< "$IDENTITIES")}
 codesign --force --sign "${IDENTITY:--}" --identifier local.tinydictate "$APP"
+# and keep it out of LaunchServices (Launchpad, "Open With", login items): only the installed copy belongs there
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$APP" 2>/dev/null || true
 echo "$APP ($VERSION, signed with: ${IDENTITY:-ad hoc})"

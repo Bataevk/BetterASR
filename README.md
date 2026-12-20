@@ -17,6 +17,8 @@ curl -fsSL https://raw.githubusercontent.com/Bataevk/BetterASR/main/scripts/inst
 ```
 
 Команда скачивает последний релиз с GitHub, сверяет контрольную сумму, кладёт TinyDictate в Программы и запускает.
+Её же можно запускать для обновления: если эта версия уже стоит, она просто запустится; старая заменится на месте,
+а лишние копии в папках «Программы» удалятся.
 Так macOS не показывает предупреждение о непроверенном разработчике: оно появляется только у файлов, скачанных
 браузером. Что делает скрипт, видно в [scripts/install-release.sh](scripts/install-release.sh).
 
@@ -86,6 +88,9 @@ brew install rustup && rustup default stable
 ./install.sh              # собрать, поставить в /Applications и запустить
 scripts/make-dmg.sh       # собрать dist/TinyDictate-<версия>.dmg
 ```
+
+Сборка попадает в `target/bundle.noindex/`: Spotlight и Launchpad её не видят, чтобы в системе не появлялась вторая
+TinyDictate рядом с установленной.
 
 `scripts/build-app.sh` сам скачивает TinyASR в `vendor/tinyasr` (только код и нужную модель, а не весь репозиторий
 на 2 ГБ) и подписывает приложение первым найденным сертификатом Developer ID или Apple Development. Подпись
